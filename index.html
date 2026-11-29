@@ -213,42 +213,96 @@ async function downloadSlipPDF(){
  if(!paper)return alert('Tampilkan slip terlebih dahulu.');
  const button=Array.from(document.querySelectorAll('button')).find(b=>b.getAttribute('onclick')==='downloadSlipPDF()');
  const oldLabel=button?.textContent;
- if(button){button.disabled=true;button.textContent='Menyiapkan PDF…'}
- let host=null;
+ if(button){button.disabled=true;button.textContent='Menyiapkan PDF 1 halaman…'}
+ let host=null,canvas=null;
  try{
-   if(!window.html2pdf){
+   // Muat html2canvas untuk merender seluruh slip dan seluruh lampiran menjadi satu gambar utuh.
+   if(!window.html2canvas){
      await new Promise((resolve,reject)=>{
        const script=document.createElement('script');
-       script.src='https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js';
-       script.onload=()=>window.html2pdf?resolve():reject(new Error('Library PDF tidak berhasil dimuat.'));
+       script.src='https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
+       script.onload=()=>window.html2canvas?resolve():reject(new Error('Library gambar PDF tidak berhasil dimuat.'));
        script.onerror=()=>reject(new Error('Library PDF gagal dimuat. Periksa koneksi internet lalu coba lagi.'));
        document.head.appendChild(script);
      });
    }
+   // jsPDF dipakai untuk membuat tepat satu halaman A4 landscape.
+   if(!window.jspdf?.jsPDF){
+     await new Promise((resolve,reject)=>{
+       const script=document.createElement('script');
+       script.src='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+       script.onload=()=>window.jspdf?.jsPDF?resolve():reject(new Error('Library pembuat PDF tidak berhasil dimuat.'));
+       script.onerror=()=>reject(new Error('Library pembuat PDF gagal dimuat. Periksa koneksi internet.'));
+       document.head.appendChild(script);
+     });
+   }
+   // Pastikan semua bukti transfer benar-benar sudah tampil sebelum dirender.
    await Promise.all(Array.from(paper.querySelectorAll('img')).map(img=>{
      if(img.complete&&img.naturalWidth>0)return Promise.resolve();
      return new Promise((resolve,reject)=>{
-       const timer=setTimeout(()=>reject(new Error('Gambar bukti pembayaran belum selesai dimuat. Coba lagi setelah gambar tampil penuh.')),15000);
+       const timer=setTimeout(()=>reject(new Error('Gambar bukti pembayaran belum selesai dimuat. Coba lagi setelah gambar tampil penuh.')),20000);
        img.addEventListener('load',()=>{clearTimeout(timer);resolve()},{once:true});
        img.addEventListener('error',()=>{clearTimeout(timer);reject(new Error('Salah satu gambar bukti pembayaran gagal dimuat.'))},{once:true});
      });
    }));
    if(document.fonts?.ready)await document.fonts.ready;
+
+   // Clone slip ke area render khusus dengan lebar konsisten, tanpa mengubah tampilan aplikasi.
+   host=document.createElement('div');
+   host.style.cssText='position:fixed;left:0;top:0;width:1400px;z-index:-9999;visibility:hidden;pointer-events:none;background:#ffffff;';
+   const clone=paper.cloneNode(true);
+   clone.style.width='1400px';
+   clone.style.maxWidth='none';
+   clone.style.margin='0';
+   clone.style.padding='26px';
+   clone.style.border='0';
+   clone.style.borderRadius='0';
+   clone.style.boxSizing='border-box';
+   clone.style.visibility='visible';
+   clone.style.background='#ffffff';
+   clone.style.color='#10203a';
+   clone.querySelectorAll('img').forEach(img=>{
+     img.style.maxWidth='100%';
+     img.style.height='auto';
+     img.style.objectFit='contain';
+   });
+   host.appendChild(clone);
+   document.body.appendChild(host);
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   canvas=await window.html2canvas(clone,{
+     scale:2,
+     useCORS:true,
+     allowTaint:false,
+     backgroundColor:'#ffffff',
+     logging:false,
+     width:1400,
+     windowWidth:1400,
+     scrollX:0,
+     scrollY:0
+   });
+   if(!canvas.width||!canvas.height)throw new Error('Slip tidak berhasil dirender.');
+
    const worker=$('slipWorker').value?workerById($('slipWorker').value)?.name:'Semua_Tukang';
    const safeName=String(worker||'Tukang').replace(/[^a-z0-9_-]+/gi,'_');
-   const options={
-     margin:[8,8,8,8],
-     filename:'Slip_Pembayaran_Tukang_'+safeName+'_'+today()+'.pdf',
-     image:{type:'jpeg',quality:0.97},
-     html2canvas:{scale:2,useCORS:true,allowTaint:false,backgroundColor:'#ffffff',logging:false,scrollX:0,scrollY:0},
-     jsPDF:{unit:'mm',format:'a4',orientation:'landscape',compress:true},
-     pagebreak:{mode:['css','legacy'],avoid:['.slip-head','tr','.slip-totals','.payment-attachment','.signature']}
-   };
-   await window.html2pdf().set(options).from(paper).save();
+   const pdf=new window.jspdf.jsPDF({unit:'mm',format:'a4',orientation:'landscape',compress:true});
+   const pageW=pdf.internal.pageSize.getWidth();
+   const pageH=pdf.internal.pageSize.getHeight();
+   const margin=6;
+   // Fit seluruh slip + bukti ke satu halaman. Rasio gambar dipertahankan agar tidak gepeng.
+   const fit=Math.min((pageW-margin*2)/canvas.width,(pageH-margin*2)/canvas.height);
+   const drawW=canvas.width*fit;
+   const drawH=canvas.height*fit;
+   const x=(pageW-drawW)/2;
+   const y=(pageH-drawH)/2;
+   const imageData=canvas.toDataURL('image/jpeg',0.97);
+   pdf.addImage(imageData,'JPEG',x,y,drawW,drawH,undefined,'FAST');
+   pdf.setProperties({title:'Slip Pembayaran Tukang - '+safeName,subject:'Slip Pembayaran Golden Car'});
+   pdf.save('Slip_Pembayaran_Tukang_'+safeName+'_'+today()+'.pdf');
  }catch(error){
    alert('PDF gagal diunduh: '+(error?.message||error));
  }finally{
    if(host&&host.parentNode)host.parentNode.removeChild(host);
+   if(canvas){canvas.width=1;canvas.height=1;}
    if(button){button.disabled=false;button.textContent=oldLabel||'Download Slip PDF'}
  }
 }
