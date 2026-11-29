@@ -247,6 +247,7 @@ localStorage.setItem(CLIENT_KEY,clientId);
 const el=id=>document.getElementById(id);
 const statusEl=el('firebaseStatus');
 let currentUser=null, syncing=false, unsubscribeCloud=null, lastSeenRevision='', pendingTimer=null, uploadInProgress=false, pendingLocalJson='', authReady=false;
+let uploadChain=Promise.resolve(), queuedRemoteMeta=null, remoteRetryTimer=null;
 function setStatus(message,kind='info'){
   const colors={info:['#f1f5f9','#475569'],success:['#dcfce7','#166534'],warning:['#fef3c7','#92400e'],error:['#fee2e2','#991b1b']};
   const c=colors[kind]||colors.info;statusEl.textContent=message;statusEl.style.background=c[0];statusEl.style.color=c[1];
@@ -271,7 +272,7 @@ async function removeRevision(revision){
     await deleteDoc(revisionRef(revision));
   }catch(e){console.warn('Old Firebase revision cleanup skipped:',e)}
 }
-async function uploadSnapshot(json){
+async function performUploadSnapshot(json){
   if(!currentUser||currentUser.uid!==OWNER_UID)throw new Error('Akun tidak memiliki izin untuk database ini.');
   uploadInProgress=true;
   try{
@@ -284,7 +285,6 @@ async function uploadSnapshot(json){
     }
     await setDoc(rootRef,{revision,chunkCount:parts.length,updatedAt:Date.now(),updatedBy:currentUser.uid,clientId,schemaVersion:1});
     lastSeenRevision=revision;localStorage.setItem(LAST_REVISION_KEY,revision);
-    // Keep the newest three revisions to tolerate delayed device listeners, then clean older copies.
     try{
       const allRevisions=await getDocs(revisionsRef);
       const ordered=allRevisions.docs.slice().sort((a,b)=>(Number(b.data().createdAt)||0)-(Number(a.data().createdAt)||0));
@@ -293,7 +293,16 @@ async function uploadSnapshot(json){
     syncing=true;localStorage.setItem(SYNC_ENABLED_KEY,'1');window.firebaseCloudSyncEnabled=true;
     setStatus('Data berhasil diunggah. Sinkronisasi otomatis aktif di perangkat ini.','success');
     ensureLiveListener();
-  }finally{uploadInProgress=false}
+  }finally{
+    uploadInProgress=false;
+    if(queuedRemoteMeta)scheduleRemoteRetry(500);
+  }
+}
+// Serialize cloud writes so two quick saves cannot publish revisions out of order.
+function uploadSnapshot(json){
+  const task=uploadChain.then(()=>performUploadSnapshot(json),()=>performUploadSnapshot(json));
+  uploadChain=task.catch(()=>{});
+  return task;
 }
 async function readRevision(meta){
   if(!meta?.revision||!Number.isInteger(meta.chunkCount)||meta.chunkCount<1)throw new Error('Informasi versi cloud tidak lengkap.');
@@ -306,23 +315,53 @@ async function readRevision(meta){
   if(!parsed||!Array.isArray(parsed.vehicles))throw new Error('Format data cloud bukan data Monitoring Kendaraan.');
   return parsed;
 }
+function scheduleRemoteRetry(delay=1000){
+  if(remoteRetryTimer||!syncing||!currentUser)return;
+  remoteRetryTimer=setTimeout(()=>{
+    remoteRetryTimer=null;
+    processQueuedRemote().catch(e=>setStatus('Pembaruan cloud gagal: '+e.message,'error'));
+  },delay);
+}
+async function processQueuedRemote(){
+  if(!syncing||!currentUser)return;
+  if(uploadInProgress||pendingTimer||pendingLocalJson){scheduleRemoteRetry(900);return;}
+  // Always re-read the current root pointer; an older queued event may already be superseded.
+  const latest=await getDoc(rootRef);
+  if(!latest.exists()){queuedRemoteMeta=null;return;}
+  const meta=latest.data();
+  if(!meta.revision){queuedRemoteMeta=null;return;}
+  if(meta.clientId===clientId){
+    lastSeenRevision=meta.revision;localStorage.setItem(LAST_REVISION_KEY,lastSeenRevision);queuedRemoteMeta=null;return;
+  }
+  if(meta.revision===lastSeenRevision){queuedRemoteMeta=null;return;}
+  setStatus('Ada perubahan dari perangkat lain. Mengambil data terbaru…','info');
+  const remote=await readRevision(meta);
+  // Do not replace local data if the user made another change while the cloud data was downloading.
+  if(uploadInProgress||pendingTimer||pendingLocalJson){queuedRemoteMeta=meta;scheduleRemoteRetry(900);return;}
+  const confirmLatest=await getDoc(rootRef);
+  if(!confirmLatest.exists())return;
+  const latestMeta=confirmLatest.data();
+  if(latestMeta.revision!==meta.revision){queuedRemoteMeta=latestMeta;scheduleRemoteRetry(250);return;}
+  window.replaceMonitoringDb(remote);
+  lastSeenRevision=meta.revision;localStorage.setItem(LAST_REVISION_KEY,lastSeenRevision);
+  queuedRemoteMeta=null;
+  setStatus('Pembaruan dari perangkat lain sudah diterima • '+new Date(meta.updatedAt||Date.now()).toLocaleString('id-ID'),'success');
+}
 function ensureLiveListener(){
   if(unsubscribeCloud)unsubscribeCloud();
   if(!syncing||!currentUser)return;
-  unsubscribeCloud=onSnapshot(rootRef,async snap=>{
+  unsubscribeCloud=onSnapshot(rootRef,snap=>{
     if(!snap.exists())return;
     const meta=snap.data();const revision=meta.revision;
     if(!revision||revision===lastSeenRevision)return;
     if(meta.clientId===clientId){lastSeenRevision=revision;localStorage.setItem(LAST_REVISION_KEY,revision);return;}
-    if(uploadInProgress||pendingTimer||pendingLocalJson){setStatus('Ada perubahan lokal dan cloud hampir bersamaan. Simpan/backup data lokal, lalu pilih Ambil Data Cloud bila memang ingin memakai versi terbaru.','warning');return;}
-    try{
-      setStatus('Ada perubahan dari perangkat lain. Mengambil data terbaru…','info');
-      const remote=await readRevision(meta);
-      if(!syncing)return;
-      window.replaceMonitoringDb(remote);
-      lastSeenRevision=revision;localStorage.setItem(LAST_REVISION_KEY,revision);
-      setStatus('Pembaruan dari perangkat lain sudah diterima • '+new Date(meta.updatedAt||Date.now()).toLocaleString('id-ID'),'success');
-    }catch(e){setStatus('Pembaruan cloud gagal: '+e.message,'error')}
+    // Queue, rather than discard, a remote update while a local save/upload is pending.
+    queuedRemoteMeta=meta;
+    if(uploadInProgress||pendingTimer||pendingLocalJson){
+      setStatus('Perubahan cloud terdeteksi. Menunggu penyimpanan lokal selesai agar data tidak tertimpa…','warning');
+      scheduleRemoteRetry(1200);return;
+    }
+    processQueuedRemote().catch(e=>setStatus('Pembaruan cloud gagal: '+e.message,'error'));
   },err=>setStatus('Koneksi sinkronisasi terputus: '+err.message,'error'));
 }
 async function checkCloudState(){
@@ -340,10 +379,15 @@ async function checkCloudState(){
 }
 window.firebaseCloudUpload=(data)=>{
   if(!syncing||!currentUser)return;
-  try{pendingLocalJson=JSON.stringify(data);clearTimeout(pendingTimer);pendingTimer=setTimeout(()=>{
-    const snapshot=pendingLocalJson;pendingLocalJson='';pendingTimer=null;
-    uploadSnapshot(snapshot).catch(e=>setStatus('Sinkronisasi gagal: '+e.message+' Data lokal tetap tersimpan.','error'));
-  },1400)}catch(e){setStatus('Data tidak dapat disiapkan untuk cloud: '+e.message,'error')}
+  try{
+    pendingLocalJson=JSON.stringify(data);
+    clearTimeout(pendingTimer);
+    setStatus('Perubahan lokal terdeteksi. Mengirim perubahan ke cloud…','info');
+    pendingTimer=setTimeout(()=>{
+      const snapshot=pendingLocalJson;pendingLocalJson='';pendingTimer=null;
+      uploadSnapshot(snapshot).catch(e=>setStatus('Sinkronisasi gagal: '+e.message+' Data lokal tetap tersimpan.','error'));
+    },900);
+  }catch(e){setStatus('Data tidak dapat disiapkan untuk cloud: '+e.message,'error')}
 };
 el('firebaseLoginBtn').addEventListener('click',async()=>{
   const email=el('firebaseEmail').value.trim(),password=el('firebasePassword').value;
@@ -358,8 +402,11 @@ el('cloudUploadBtn').addEventListener('click',async()=>{
   const cloud=await getDoc(rootRef).catch(e=>{setStatus('Gagal memeriksa cloud: '+e.message,'error');return null});if(!cloud)return;
   const warning='Pastikan bro sudah mengunduh Backup JSON dari menu Backup Data. Upload ini akan menjadikan data lokal perangkat ini sebagai data utama di cloud dan dapat mengganti data cloud sebelumnya. Lanjutkan?';
   if(!confirm(warning))return;
-  try{setStatus('Mengunggah data lokal ke Firebase…','info');await uploadSnapshot(JSON.stringify(window.getMonitoringDb()));}
-  catch(e){setStatus('Upload gagal: '+e.message,'error')}
+  try{
+    clearTimeout(pendingTimer);pendingTimer=null;pendingLocalJson='';
+    setStatus('Mengunggah data lokal ke Firebase…','info');
+    await uploadSnapshot(JSON.stringify(window.getMonitoringDb()));
+  }catch(e){setStatus('Upload gagal: '+e.message,'error')}
 });
 el('cloudDownloadBtn').addEventListener('click',async()=>{
   if(!currentUser)return alert('Login Firebase terlebih dahulu.');
@@ -374,6 +421,7 @@ el('cloudDownloadBtn').addEventListener('click',async()=>{
 });
 el('cloudLogoutBtn').addEventListener('click',async()=>{
   syncing=false;window.firebaseCloudSyncEnabled=false;localStorage.removeItem(SYNC_ENABLED_KEY);if(unsubscribeCloud)unsubscribeCloud();unsubscribeCloud=null;
+  if(remoteRetryTimer)clearTimeout(remoteRetryTimer);remoteRetryTimer=null;queuedRemoteMeta=null;
   try{await signOut(auth);setStatus('Sudah keluar. Data lokal tetap tersimpan di perangkat ini.','info')}catch(e){setStatus('Gagal keluar: '+e.message,'error')}
 });
 onAuthStateChanged(auth,async user=>{
