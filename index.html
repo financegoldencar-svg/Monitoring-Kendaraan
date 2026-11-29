@@ -17,7 +17,7 @@
     <div class="field"><label>Email akun Firebase</label><input id="firebaseEmail" type="email" autocomplete="username" placeholder="Email akun Golden Car Monitoring"></div>
     <div class="field"><label>Password Firebase</label><input id="firebasePassword" type="password" autocomplete="current-password" placeholder="Password akun Firebase"></div>
   </div>
-  <div class="firebase-buttons"><button class="btn" id="firebaseLoginBtn" type="button">Login Firebase</button></div>
+  <div class="firebase-buttons"><button class="btn" id="firebaseLoginBtn" type="button">Login Firebase</button><button class="btn alt" id="firebaseResetBtn" type="button">Lupa password? Kirim email reset</button></div>
 </div>
 <div class="firebase-session-area" id="firebaseSession" hidden>
   <div class="firebase-session">Login sebagai: <b id="firebaseUserEmail">-</b></div>
@@ -220,7 +220,7 @@ $('marginMonth').value=today().slice(0,7);$('weekAnchor').value=today();addPanel
 </script>
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, sendPasswordResetEmail, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { getFirestore, doc, collection, getDoc, getDocs, setDoc, deleteDoc, writeBatch, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 const firebaseConfig={
@@ -345,6 +345,15 @@ window.firebaseCloudUpload=(data)=>{
     uploadSnapshot(snapshot).catch(e=>setStatus('Sinkronisasi gagal: '+e.message+' Data lokal tetap tersimpan.','error'));
   },1400)}catch(e){setStatus('Data tidak dapat disiapkan untuk cloud: '+e.message,'error')}
 };
+el('firebaseResetBtn').addEventListener('click',async()=>{
+  const email=el('firebaseEmail').value.trim();
+  if(!email)return alert('Isi alamat email akun Firebase terlebih dahulu.');
+  const btn=el('firebaseResetBtn');btn.disabled=true;setStatus('Mengirim email reset password ke '+email+'…','info');
+  try{auth.languageCode='id';await sendPasswordResetEmail(auth,email);setStatus('Permintaan reset password diproses. Periksa Inbox dan folder Spam/Junk Gmail. Bila email akun terdaftar, Firebase akan mengirim tautan reset. UID akun tetap sama.','success');alert('Permintaan reset password sudah diproses. Periksa Inbox dan folder Spam/Junk Gmail. Jangan hapus akun Firebase.');}
+  catch(e){setStatus('Gagal mengirim email reset: '+e.message,'error');}
+  finally{btn.disabled=false;}
+});
+
 el('firebaseLoginBtn').addEventListener('click',async()=>{
   const email=el('firebaseEmail').value.trim(),password=el('firebasePassword').value;
   if(!email||!password)return alert('Isi email dan password akun Firebase.');
