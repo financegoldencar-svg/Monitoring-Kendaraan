@@ -750,5 +750,74 @@ onAuthStateChanged(auth,async user=>{
   if(!currentUser){syncing=false;window.firebaseCloudSyncEnabled=false;if(unsubscribeCloud)unsubscribeCloud();unsubscribeCloud=null;if(!statusEl.textContent.startsWith('Akun ini tidak diizinkan'))setStatus('Belum login. Masuk menggunakan akun Email/Password Golden Car Monitoring.','info');return;}
   await checkCloudState();
 });
+
+// Perbaikan rekap mingguan: nilai pembayaran ditampilkan per teknisi untuk seluruh riwayat kendaraan.
+function workerVehiclePaymentSummary(vehicleId, workerId){
+  const jobs=(db.jobs||[]).filter(j=>j.vehicleId===vehicleId&&j.workerId===workerId);
+  let paid=0,unpaid=0;
+  jobs.forEach(j=>{
+    const net=Math.max(0,jobTotal(j)-kasbonTotal(j));
+    const raw=Math.min(net,jobPaid(j.id));
+    const actual=(j.status==='Sudah Dibayar'&&raw===0)?net:raw;
+    paid+=actual;
+    if(['Belum Dibayar','Dibayar Sebagian'].includes(j.status)) unpaid+=Math.max(0,net-raw);
+  });
+  return {paid,unpaid};
+}
+function previewWeekly(){
+  renderWeekly();
+  const title='REKAP JASA MINGGUAN TEKNISI';
+  const s=$('weekStart').value||'Semua tanggal',e=$('weekEnd').value||'Semua tanggal';
+  const data=weeklyData();
+  const vehicleMap=new Map();
+  data.forEach(x=>{
+    const key=x.j.vehicleId||`${String(x.j.plate||'').toUpperCase()}|${x.j.entryDate||''}`;
+    if(!vehicleMap.has(key)) vehicleMap.set(key,{key,vehicle:x.j,items:[]});
+    vehicleMap.get(key).items.push(x);
+  });
+  const vehicles=[...vehicleMap.values()];
+  const vehicleIds=new Set(vehicles.map(g=>g.vehicle.vehicleId).filter(Boolean));
+  const workerIds=new Set(data.map(x=>x.j.workerId));
+  (db.jobs||[]).forEach(j=>{if(vehicleIds.has(j.vehicleId)&&j.workerId)workerIds.add(j.workerId)});
+  const workers=[...workerIds].map(id=>workerById(id)).filter(Boolean);
+  const header1=`<tr><th rowspan="3">NO</th><th rowspan="3">KENDARAAN</th><th rowspan="3">Nilai SPK / Asuransi</th>${workers.map(w=>`<th colspan="3">${esc(w.name)} (${esc(w.section||'')})</th>`).join('')}<th rowspan="3">Total Jasa Tukang</th><th rowspan="3">Bahan, Sparepart, Cashback & Transport</th><th rowspan="3">MARGIN</th><th rowspan="3">%</th></tr>`;
+  const header2=`<tr>${workers.map(()=>`<th colspan="3">Jasa</th>`).join('')}</tr>`;
+  const header3=`<tr>${workers.map(()=>`<th>Pengajuan</th><th>Sudah Dibayar</th><th>Belum Dibayar</th>`).join('')}</tr>`;
+  const body=vehicles.map((g,i)=>{
+    const v=g.vehicle,linked=tukangJobMargin(g.items[0].j),source=linked.vehicle||v,m=linked.margin,pct=linked.pct;
+    const cost=(+source.material||0)+(+source.sparepart||0)+(+source.cashback||0)+(+source.transport||0);
+    const workerCells=workers.map(w=>{
+      const current=g.items.filter(z=>z.j.workerId===w.id);
+      const application=current.reduce((a,x)=>a+x.net,0);
+      const history=workerVehiclePaymentSummary(v.vehicleId,w.id);
+      const hasHistory=(db.jobs||[]).some(j=>j.vehicleId===v.vehicleId&&j.workerId===w.id);
+      return (current.length||hasHistory)?`<td>${money(application)}</td><td>${money(history.paid)}</td><td>${money(history.unpaid)}</td>`:`<td>-</td><td>-</td><td>-</td>`;
+    }).join('');
+    const applicationTotal=g.items.reduce((a,x)=>a+x.net,0);
+    return `<tr><td>${i+1}</td><td>${esc(source.vehicleName||v.vehicleName||'-')}<br>${esc(source.plate||v.plate||'-')}<small><br>Masuk: ${source.entryDate||v.entryDate||'-'}</small></td><td>${money(source.spkValue||v.spkValue||0)}</td>${workerCells}<td>${money(applicationTotal)}</td><td>${money(cost)}</td><td>${money(m)}</td><td>${pct.toFixed(2)}%</td></tr>`;
+  }).join('');
+  const totalsByWorker=workers.map(w=>{
+    const application=data.filter(x=>x.j.workerId===w.id).reduce((a,x)=>a+x.net,0);
+    let paid=0,unpaid=0;
+    vehicles.forEach(g=>{const h=workerVehiclePaymentSummary(g.vehicle.vehicleId,w.id);paid+=h.paid;unpaid+=h.unpaid});
+    return {worker:w,application,paid,unpaid};
+  });
+  const sumCost=vehicles.reduce((a,g)=>{const source=tukangJobMargin(g.items[0].j).vehicle||g.vehicle;return a+(+source.material||0)+(+source.sparepart||0)+(+source.cashback||0)+(+source.transport||0)},0);
+  const totalMargin=vehicles.reduce((a,g)=>a+tukangJobMargin(g.items[0].j).margin,0);
+  const den=vehicles.reduce((a,g)=>a+(+g.vehicle.spkValue||0)+(+g.vehicle.orValue||0),0);
+  const footer=`<tr><th colspan="3">TOTAL</th>${totalsByWorker.map(t=>`<th>${money(t.application)}</th><th>${money(t.paid)}</th><th>${money(t.unpaid)}</th>`).join('')}<th>${money(data.reduce((a,x)=>a+x.net,0))}</th><th>${money(sumCost)}</th><th>${money(totalMargin)}</th><th>${(den?totalMargin/den*100:0).toFixed(2)}%</th></tr>`;
+  const matrix=`<table class="weekly-print-matrix"><thead>${header1}${header2}${header3}</thead><tbody>${body||`<tr><td colspan="${7+workers.length*3}">Tidak ada data pada periode ini.</td></tr>`}</tbody><tfoot>${footer}</tfoot></table>`;
+  const totalsRows=totalsByWorker.map(t=>{
+    const w=t.worker;
+    const current=data.filter(x=>x.j.workerId===w.id);
+    const deduction=current.reduce((a,x)=>a+Number(x.requestKb||0)+Number(x.jobKb||0),0);
+    return `<tr><td><b>${esc(w.name)}</b></td><td>${money(t.application)}</td><td>${money(t.paid)}</td><td>${money(t.unpaid)}</td><td>${money(deduction)}</td><td>${esc(w.bank||'-')}</td><td>${esc(w.account||'-')}</td><td>${esc(w.accountName||w.name||'-')}</td></tr>`;
+  }).join('');
+  const totalsTable=`<table><thead><tr><th>Nama Tukang</th><th>Total Pengajuan</th><th>Sudah Dibayar</th><th>Belum Dibayar</th><th>Potongan Kasbon</th><th>Bank</th><th>No. Rekening</th><th>Atas Nama</th></tr></thead><tbody>${totalsRows||'<tr><td colspan="8">Tidak ada data</td></tr>'}</tbody></table>`;
+  const signatures=`<div class="signatures"><div><p>Dibuat oleh,</p><div class="signline"></div><b>${esc($('weeklyCreatedBy')?.value||'')}</b></div><div><p>Disetujui oleh,</p><div class="signline"></div><b>${esc($('weeklyApprovedBy')?.value||'')}</b></div></div>`;
+  const html=`<h2>${title}</h2><p style="text-align:center">PERIODE : ${esc(s)} s.d. ${esc(e)}</p><h3>REKAP JASA PER KENDARAAN & TEKNISI</h3>${matrix}<h3>REKAP PEMBAYARAN TUKANG</h3>${totalsTable}${signatures}`;
+  printHtml(title,html);
+}
+
 </script>
 </body></html>
