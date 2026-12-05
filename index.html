@@ -537,28 +537,60 @@ function exportJobs(){makeExcel(rowsJobsExport(),'Pekerjaan_Tukang.xlsx')}functi
 function printHtml(title,html){let w=window.open('','_blank');if(!w)return alert('Izinkan pop-up browser untuk preview / PDF.');w.document.write(`<html><head><title>${title}</title><style>body{font:12px Arial;padding:18px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #aaa;padding:6px}th{background:#eee}@page{size:A4 landscape;margin:10mm}</style></head><body><h2>${title}</h2>${html}<script>window.onload=()=>window.print()<\/script></body></html>`);w.document.close()}function previewWorkers(){printHtml('Master Data Tukang',$('workerRows').parentElement.innerHTML)}function previewJobs(){printHtml('Data Pekerjaan Tukang',$('jobRows').parentElement.innerHTML)}function previewWeekly(){printHtml('Rekap Mingguan Tukang',$('weeklySummary').innerHTML+$('weeklyRows').parentElement.innerHTML)}function previewSlip(){let html=$('slipPreview').innerHTML;let w=window.open('','_blank');if(!w)return alert('Izinkan pop-up browser untuk preview / PDF.');w.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Slip Pembayaran Tukang</title><style>body{font:12px Arial,sans-serif;color:#10203a;padding:18px}.slip-paper{max-width:760px;margin:auto;border:1px solid #ccd5e4;padding:24px}.slip-head{text-align:center;border-bottom:1px solid #ddd;padding-bottom:10px}.slip-head h2{margin:0}.slip-meta{display:flex;justify-content:space-between;gap:20px;margin:18px 0}.right{text-align:right}.slip-table,.slip-totals{width:100%;border-collapse:collapse}.slip-table th,.slip-table td{padding:8px;border-bottom:1px solid #ddd;text-align:left}.slip-table th{background:#eef2f8}.slip-totals{margin-top:16px}.slip-totals td{padding:8px}.slip-totals td:last-child{text-align:right}.em{font-weight:bold;background:#eef2f8}.signature{text-align:right;margin-top:40px}.payment-attachment{margin-top:20px;padding-top:12px;border-top:1px solid #bbb;break-inside:avoid}.payment-attachment img{display:block;max-width:100%;width:auto;max-height:650px;margin:10px auto;border:1px solid #ddd;object-fit:contain}.payment-attachment p{margin:5px 0}@page{size:A4 portrait;margin:12mm}@media print{body{padding:0}.slip-paper{border:0}.payment-attachment{break-inside:avoid}}</style></head><body>${html}<script>window.onload=()=>{Promise.all(Array.from(document.images).map(i=>i.complete?Promise.resolve():new Promise(r=>{i.onload=r;i.onerror=r}))).then(()=>setTimeout(()=>window.print(),250))};<\/script></body></html>`);w.document.close()}
 
 // Cetak rekap mingguan: matriks per teknisi, tanpa rincian panel.
+function weeklyVehicleKey(j){return j.vehicleId?`ID:${j.vehicleId}`:`PLATE:${String(j.plate||'').trim().toUpperCase()}|${j.entryDate||''}`}
+function weeklyHistoricalAmounts(j){
+ const net=Math.max(0,jobTotal(j)-kasbonTotal(j));
+ const raw=Math.min(net,jobPaid(j.id));
+ const paid=(j.status==='Sudah Dibayar'&&raw===0)?net:raw;
+ const unpaid=['Belum Dibayar','Dibayar Sebagian'].includes(j.status)?Math.max(0,net-raw):0;
+ return {paid,unpaid};
+}
+function weeklyVehicleCost(v){return Number(v?.material||0)+Number(v?.sparepart||0)+Number(v?.cashback||0)+Number(v?.cashbackOR||0)+Number(v?.transport||0)}
 function previewWeekly(){
-  renderWeekly();
-  const title='REKAP JASA MINGGUAN TEKNISI';
-  const s=$('weekStart').value||'Semua tanggal',e=$('weekEnd').value||'Semua tanggal';
-  const data=weeklyData(), workerIds=[...new Set(data.map(x=>x.j.workerId))];
-  const workers=workerIds.map(id=>workerById(id)).filter(Boolean);
-  const vehicleMap=new Map();
-  data.forEach(x=>{const key=x.j.vehicleId||`${String(x.j.plate||'').toUpperCase()}|${x.j.entryDate||''}`;if(!vehicleMap.has(key))vehicleMap.set(key,{key,vehicle:x.j,items:[]});vehicleMap.get(key).items.push(x)});
-  const vehicles=[...vehicleMap.values()];
-  const header1=`<tr><th rowspan="3">NO</th><th rowspan="3">KENDARAAN</th><th rowspan="3">Nilai SPK / Asuransi</th>${workers.map(w=>`<th colspan="3">${esc(w.name)} (${esc(w.section||'')})</th>`).join('')}<th rowspan="3">Total Jasa Tukang</th><th rowspan="3">Bahan, Sparepart, Cashback & Transport</th><th rowspan="3">MARGIN</th><th rowspan="3">%</th></tr>`;
-  const header2=`<tr>${workers.map(()=>`<th colspan="3">Jasa</th>`).join('')}</tr>`;
-  const header3=`<tr>${workers.map(()=>`<th>Pengajuan</th><th>Sudah Dibayar</th><th>Belum Dibayar</th>`).join('')}</tr>`;
-  const body=vehicles.map((g,i)=>{const v=g.vehicle, linked=tukangJobMargin(g.items[0].j), source=linked.vehicle||v, m=linked.margin,pct=linked.pct, cost=(+source.material||0)+(+source.sparepart||0)+(+source.cashback||0)+(+source.transport||0);return `<tr><td>${i+1}</td><td>${esc(source.vehicleName||v.vehicleName||'-')}<br>${esc(source.plate||v.plate||'-')}<small><br>Masuk: ${source.entryDate||v.entryDate||'-'}</small>${(()=>{let h=vehiclePaymentSummary(g.items[0].j.vehicleId);return `<br><small>Akumulasi seluruh pekerjaan kendaraan:<br>Sudah dibayar ${money(h.paid)}<br>Belum dibayar ${money(h.unpaid)}</small>`})()}</td><td>${money(source.spkValue||v.spkValue||0)}</td>${workers.map(w=>{const x=g.items.find(z=>z.j.workerId===w.id);return x?`<td>${money(x.net)}</td><td>${money(x.paid)}</td><td>${money(x.unpaid)}</td>`:`<td>-</td><td>-</td><td>-</td>`}).join('')}<td>${money(g.items.reduce((a,x)=>a+jobTotal(x.j),0))}</td><td>${money(cost)}</td><td>${money(m)}</td><td>${pct.toFixed(2)}%</td></tr>`}).join('');
-  const totalsByWorker=workers.map(w=>{const a=data.filter(x=>x.j.workerId===w.id);return {net:a.reduce((n,x)=>n+x.net,0),paid:a.reduce((n,x)=>n+x.paid,0),unpaid:a.reduce((n,x)=>n+x.unpaid,0)}});
-  const sumCost=vehicles.reduce((a,g)=>{const source=tukangJobMargin(g.items[0].j).vehicle||g.vehicle;return a+(+source.material||0)+(+source.sparepart||0)+(+source.cashback||0)+(+source.transport||0)},0);
-  const totalMargin=vehicles.reduce((a,g)=>a+tukangJobMargin(g.items[0].j).margin,0),den=vehicles.reduce((a,g)=>a+(+g.vehicle.spkValue||0)+(+g.vehicle.orValue||0),0);
-  const footer=`<tr><th colspan="3">TOTAL</th>${totalsByWorker.map(t=>`<th>${money(t.net)}</th><th>${money(t.paid)}</th><th>${money(t.unpaid)}</th>`).join('')}<th>${money(data.reduce((a,x)=>a+jobTotal(x.j),0))}</th><th>${money(sumCost)}</th><th>${money(totalMargin)}</th><th>${(den?totalMargin/den*100:0).toFixed(2)}%</th></tr>`;
-  const matrix=`<table class="weekly-print-matrix"><thead>${header1}${header2}${header3}</thead><tbody>${body||`<tr><td colspan="${4+workers.length*3}">Tidak ada data pada periode ini.</td></tr>`}</tbody><tfoot>${footer}</tfoot></table>`;
-  const totalsTable='<table><thead><tr><th>Nama Tukang</th><th>Rencana Pengajuan</th><th>Potongan Kasbon</th><th>Total Pengajuan</th><th>Bank</th><th>No. Rekening</th><th>Atas Nama</th></tr></thead><tbody>'+$('weeklyWorkerTotals').innerHTML+'</tbody></table>';
-  const signatures=`<div class="signatures"><div><p>Dibuat oleh,</p><div class="signline"></div><b>${esc($('weeklyCreatedBy')?.value||'')}</b></div><div><p>Disetujui oleh,</p><div class="signline"></div><b>${esc($('weeklyApprovedBy')?.value||'')}</b></div></div>`;
-  const html=`<h2>${title}</h2><p style="text-align:center">PERIODE : ${esc(s)} s.d. ${esc(e)}</p><h3>REKAP JASA PER KENDARAAN & TEKNISI</h3>${matrix}<h3>REKAP PEMBAYARAN TUKANG</h3>${totalsTable}${signatures}`;
-  printHtml(title,html);
+ renderWeekly();
+ const title='REKAP JASA MINGGUAN TEKNISI';
+ const s=$('weekStart').value||'Semua tanggal',e=$('weekEnd').value||'Semua tanggal';
+ const selected=weeklyData();
+ const groupsMap=new Map();
+ selected.forEach(x=>{const key=weeklyVehicleKey(x.j);if(!groupsMap.has(key))groupsMap.set(key,{key,sample:x.j,selected:[]});groupsMap.get(key).selected.push(x)});
+ const groups=[...groupsMap.values()].map(g=>{
+   const history=db.jobs.filter(j=>weeklyVehicleKey(j)===g.key);
+   const workerIds=[...new Set(history.map(j=>j.workerId))];
+   const vehicle=db.vehicles.find(v=>v.id===g.sample.vehicleId)||db.vehicles.find(v=>String(v.plate||'').trim().toUpperCase()===String(g.sample.plate||'').trim().toUpperCase()&&String(v.entryDate||'')===String(g.sample.entryDate||''));
+   const source=vehicle||g.sample;
+   const totalJasa=history.reduce((a,j)=>a+jobTotal(j),0);
+   const cost=weeklyVehicleCost(source);
+   const base=Number(source.spkValue||g.sample.spkValue||0);
+   const margin=base-totalJasa-cost;
+   return {...g,history,workerIds,source,totalJasa,cost,base,margin,pct:base?margin/base*100:0};
+ });
+ const workers=db.workers.filter(w=>groups.some(g=>g.workerIds.includes(w.id)));
+ const header1=`<tr><th rowspan="3">NO</th><th rowspan="3">KENDARAAN</th><th rowspan="3">Nilai SPK / Asuransi</th>${workers.map(w=>`<th colspan="3">${esc(w.name)} (${esc(w.section||'')})</th>`).join('')}<th rowspan="3">Total Jasa Tukang</th><th rowspan="3">Bahan, Sparepart, Cashback &amp; Transport</th><th rowspan="3">MARGIN</th><th rowspan="3">%</th></tr>`;
+ const header2=`<tr>${workers.map(()=>'<th colspan="3">Jasa</th>').join('')}</tr>`;
+ const header3=`<tr>${workers.map(()=>'<th>Pengajuan</th><th>Sudah Dibayar</th><th>Belum Dibayar</th>').join('')}</tr>`;
+ const body=groups.map((g,i)=>{
+   const cells=workers.map(w=>{
+     if(!g.workerIds.includes(w.id))return '<td>-</td><td>-</td><td>-</td>';
+     const application=g.selected.filter(x=>x.j.workerId===w.id).reduce((a,x)=>a+Number(x.net||0),0);
+     const jobs=g.history.filter(j=>j.workerId===w.id);
+     const paid=jobs.reduce((a,j)=>a+weeklyHistoricalAmounts(j).paid,0);
+     const unpaid=jobs.reduce((a,j)=>a+weeklyHistoricalAmounts(j).unpaid,0);
+     return `<td>${money(application)}</td><td>${money(paid)}</td><td>${money(unpaid)}</td>`;
+   }).join('');
+   return `<tr><td>${i+1}</td><td>${esc(g.source.vehicleName||g.sample.vehicleName||'-')}<br>${esc(g.source.plate||g.sample.plate||'-')}<small><br>Masuk: ${g.source.entryDate||g.sample.entryDate||'-'}</small></td><td>${money(g.base)}</td>${cells}<td>${money(g.totalJasa)}</td><td>${money(g.cost)}</td><td>${money(g.margin)}</td><td>${g.pct.toFixed(2)}%</td></tr>`;
+ }).join('');
+ const sumBase=groups.reduce((a,g)=>a+g.base,0),sumJasa=groups.reduce((a,g)=>a+g.totalJasa,0),sumCost=groups.reduce((a,g)=>a+g.cost,0),sumMargin=groups.reduce((a,g)=>a+g.margin,0);
+ const workerTotals=workers.map(w=>({
+   application:groups.reduce((a,g)=>a+g.selected.filter(x=>x.j.workerId===w.id).reduce((n,x)=>n+Number(x.net||0),0),0),
+   paid:groups.reduce((a,g)=>a+g.history.filter(j=>j.workerId===w.id).reduce((n,j)=>n+weeklyHistoricalAmounts(j).paid,0),0),
+   unpaid:groups.reduce((a,g)=>a+g.history.filter(j=>j.workerId===w.id).reduce((n,j)=>n+weeklyHistoricalAmounts(j).unpaid,0),0)
+ }));
+ const footer=`<tr><th colspan="3">TOTAL</th>${workerTotals.map(t=>`<th>${money(t.application)}</th><th>${money(t.paid)}</th><th>${money(t.unpaid)}</th>`).join('')}<th>${money(sumJasa)}</th><th>${money(sumCost)}</th><th>${money(sumMargin)}</th><th>${sumBase?(sumMargin/sumBase*100).toFixed(2):'0.00'}%</th></tr>`;
+ const matrix=`<table class="weekly-print-matrix"><thead>${header1}${header2}${header3}</thead><tbody>${body||`<tr><td colspan="${4+workers.length*3}">Tidak ada data pada periode ini.</td></tr>`}</tbody><tfoot>${footer}</tfoot></table>`;
+ const totalsTable='<table><thead><tr><th>Nama Tukang</th><th>Rencana Pengajuan</th><th>Potongan Kasbon</th><th>Total Pengajuan</th><th>Bank</th><th>No. Rekening</th><th>Atas Nama</th></tr></thead><tbody>'+$('weeklyWorkerTotals').innerHTML+'</tbody></table>';
+ const signatures=`<div class="signatures"><div><p>Dibuat oleh,</p><div class="signline"></div><b>${esc($('weeklyCreatedBy')?.value||'')}</b></div><div><p>Disetujui oleh,</p><div class="signline"></div><b>${esc($('weeklyApprovedBy')?.value||'')}</b></div></div>`;
+ const html=`<h2>${title}</h2><p style="text-align:center">PERIODE : ${esc(s)} s.d. ${esc(e)}</p><h3>REKAP JASA PER KENDARAAN &amp; TEKNISI</h3>${matrix}<h3>REKAP PEMBAYARAN TUKANG</h3>${totalsTable}${signatures}`;
+ printHtml(title,html);
 }
 function printHtml(title,html){
   const w=window.open('','_blank');if(!w){alert('Izinkan pop-up browser untuk preview / cetak PDF.');return;}
