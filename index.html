@@ -549,19 +549,36 @@ function previewWeekly(){
   renderWeekly();
   const title='REKAP JASA MINGGUAN TEKNISI';
   const s=$('weekStart').value||'Semua tanggal',e=$('weekEnd').value||'Semua tanggal';
-  const data=weeklyData(), workerIds=[...new Set(data.map(x=>x.j.workerId))];
-  const workers=workerIds.map(id=>workerById(id)).filter(Boolean);
+  const data=weeklyData();
+  // Header teknisi memakai seluruh master tukang, bukan hanya tukang yang punya pengajuan minggu ini.
+  const workers=(db.workers||[]).slice();
   const vehicleMap=new Map();
   data.forEach(x=>{const key=x.j.vehicleId||`${String(x.j.plate||'').toUpperCase()}|${x.j.entryDate||''}`;if(!vehicleMap.has(key))vehicleMap.set(key,{key,vehicle:x.j,items:[]});vehicleMap.get(key).items.push(x)});
   const vehicles=[...vehicleMap.values()];
   const header1=`<tr><th rowspan="3">NO</th><th rowspan="3">KENDARAAN</th><th rowspan="3">Nilai SPK / Asuransi</th>${workers.map(w=>`<th colspan="3">${esc(w.name)} (${esc(w.section||'')})</th>`).join('')}<th rowspan="3">Total Jasa Tukang</th><th rowspan="3">Bahan, Sparepart, Cashback & Transport</th><th rowspan="3">MARGIN</th><th rowspan="3">%</th></tr>`;
   const header2=`<tr>${workers.map(()=>`<th colspan="3">Jasa</th>`).join('')}</tr>`;
   const header3=`<tr>${workers.map(()=>`<th>Pengajuan</th><th>Sudah Dibayar</th><th>Belum Dibayar</th>`).join('')}</tr>`;
-  const body=vehicles.map((g,i)=>{const v=g.vehicle, linked=tukangJobMargin(g.items[0].j), source=linked.vehicle||v, m=linked.margin,pct=linked.pct, cost=(+source.material||0)+(+source.sparepart||0)+(+source.cashback||0)+(+source.transport||0);return `<tr><td>${i+1}</td><td>${esc(source.vehicleName||v.vehicleName||'-')}<br>${esc(source.plate||v.plate||'-')}<small><br>Masuk: ${source.entryDate||v.entryDate||'-'}</small>${(()=>{let h=vehiclePaymentSummary(g.items[0].j.vehicleId);return `<br><small>Akumulasi seluruh pekerjaan kendaraan:<br>Sudah dibayar ${money(h.paid)}<br>Belum dibayar ${money(h.unpaid)}</small>`})()}</td><td>${money(source.spkValue||v.spkValue||0)}</td>${workers.map(w=>{const x=g.items.find(z=>z.j.workerId===w.id);return x?`<td>${money(x.net)}</td><td>${money(x.paid)}</td><td>${money(x.unpaid)}</td>`:`<td>-</td><td>-</td><td>-</td>`}).join('')}<td>${money(g.items.reduce((a,x)=>a+jobTotal(x.j),0))}</td><td>${money(cost)}</td><td>${money(m)}</td><td>${pct.toFixed(2)}%</td></tr>`}).join('');
-  const totalsByWorker=workers.map(w=>{const a=data.filter(x=>x.j.workerId===w.id);return {net:a.reduce((n,x)=>n+x.net,0),paid:a.reduce((n,x)=>n+x.paid,0),unpaid:a.reduce((n,x)=>n+x.unpaid,0)}});
+  const body=vehicles.map((g,i)=>{
+    const v=g.vehicle, linked=tukangJobMargin(g.items[0].j), source=linked.vehicle||v, m=linked.margin,pct=linked.pct;
+    const cost=(+source.material||0)+(+source.sparepart||0)+(+source.cashback||0)+(+source.transport||0);
+    return `<tr><td>${i+1}</td><td>${esc(source.vehicleName||v.vehicleName||'-')}<br>${esc(source.plate||v.plate||'-')}<small><br>Masuk: ${source.entryDate||v.entryDate||'-'}</small>${(()=>{const h=vehiclePaymentSummaryForRecord(v);return `<br><small>Akumulasi seluruh pekerjaan kendaraan:<br>Sudah dibayar ${money(h.paid)}<br>Belum dibayar ${money(h.unpaid)}</small>`})()}</td><td>${money(source.spkValue||v.spkValue||0)}</td>${workers.map(w=>{
+      const current=g.items.filter(z=>z.j.workerId===w.id);
+      const historical=(db.jobs||[]).filter(j=>window.sameJobVehicle(j,v)&&j.workerId===w.id);
+      const application=current.filter(x=>(x.j.status||'Pengajuan')==='Pengajuan').reduce((a,x)=>a+x.net,0);
+      const history=window.workerVehiclePaymentSummary(v,w.id);
+      if(!current.length&&!historical.length)return `<td>-</td><td>-</td><td>-</td>`;
+      return `<td>${money(application)}</td><td>${money(history.paid)}</td><td>${money(history.unpaid)}</td>`;
+    }).join('')}<td>${money(g.items.filter(x=>(x.j.status||'Pengajuan')==='Pengajuan').reduce((a,x)=>a+jobTotal(x.j),0))}</td><td>${money(cost)}</td><td>${money(m)}</td><td>${pct.toFixed(2)}%</td></tr>`;
+  }).join('');
+  // Total pengajuan tetap hanya dari periode terpilih; pembayaran dan sisa adalah riwayat semua pekerjaan pada kendaraan yang tampil.
+  const totalsByWorker=workers.map(w=>{
+    const a=data.filter(x=>x.j.workerId===w.id&&(x.j.status||'Pengajuan')==='Pengajuan');
+    const history=vehicles.reduce((acc,g)=>{const h=window.workerVehiclePaymentSummary(g.vehicle,w.id);acc.paid+=h.paid;acc.unpaid+=h.unpaid;return acc;},{paid:0,unpaid:0});
+    return {net:a.reduce((n,x)=>n+x.net,0),paid:history.paid,unpaid:history.unpaid};
+  });
   const sumCost=vehicles.reduce((a,g)=>{const source=tukangJobMargin(g.items[0].j).vehicle||g.vehicle;return a+(+source.material||0)+(+source.sparepart||0)+(+source.cashback||0)+(+source.transport||0)},0);
   const totalMargin=vehicles.reduce((a,g)=>a+tukangJobMargin(g.items[0].j).margin,0),den=vehicles.reduce((a,g)=>a+(+g.vehicle.spkValue||0)+(+g.vehicle.orValue||0),0);
-  const footer=`<tr><th colspan="3">TOTAL</th>${totalsByWorker.map(t=>`<th>${money(t.net)}</th><th>${money(t.paid)}</th><th>${money(t.unpaid)}</th>`).join('')}<th>${money(data.reduce((a,x)=>a+jobTotal(x.j),0))}</th><th>${money(sumCost)}</th><th>${money(totalMargin)}</th><th>${(den?totalMargin/den*100:0).toFixed(2)}%</th></tr>`;
+  const footer=`<tr><th colspan="3">TOTAL</th>${totalsByWorker.map(t=>`<th>${money(t.net)}</th><th>${money(t.paid)}</th><th>${money(t.unpaid)}</th>`).join('')}<th>${money(data.filter(x=>(x.j.status||'Pengajuan')==='Pengajuan').reduce((a,x)=>a+jobTotal(x.j),0))}</th><th>${money(sumCost)}</th><th>${money(totalMargin)}</th><th>${(den?totalMargin/den*100:0).toFixed(2)}%</th></tr>`;
   const matrix=`<table class="weekly-print-matrix"><thead>${header1}${header2}${header3}</thead><tbody>${body||`<tr><td colspan="${4+workers.length*3}">Tidak ada data pada periode ini.</td></tr>`}</tbody><tfoot>${footer}</tfoot></table>`;
   const totalsTable='<table><thead><tr><th>Nama Tukang</th><th>Total Pengajuan</th><th>Sudah Dibayar</th><th>Belum Dibayar</th><th>Potongan Kasbon</th><th>Bank</th><th>No. Rekening</th><th>Atas Nama</th></tr></thead><tbody>'+$('weeklyWorkerTotals').innerHTML+'</tbody></table>';
   const signatures=`<div class="signatures"><div><p>Dibuat oleh,</p><div class="signline"></div><b>${esc($('weeklyCreatedBy')?.value||'')}</b></div><div><p>Disetujui oleh,</p><div class="signline"></div><b>${esc($('weeklyApprovedBy')?.value||'')}</b></div></div>`;
