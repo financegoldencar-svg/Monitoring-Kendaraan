@@ -881,5 +881,48 @@ function previewWeekly(){
   }
 }
 
+// Sinkronkan potongan dari Form & Riwayat Kasbon ke Slip Pembayaran.
+function slipKasbonAllocations(rows){
+  const out={}; rows.forEach(j=>out[j.id]=kasbonTotal(j));
+  const selectedDate=$('slipStart')?.value||$('slipPayDate')?.value||'';
+  const reqs=(db.kasbonRequests||[]).filter(r=>r.status==='Sudah Dipotong'&&Number(r.deductAmount||0)>0&&(!selectedDate||r.deductDate===selectedDate));
+  reqs.forEach(r=>{
+    const targets=rows.filter(j=>j.workerId===r.workerId);
+    if(!targets.length)return;
+    const weights=targets.map(j=>Math.max(0,jobTotal(j)));
+    const totalWeight=weights.reduce((a,b)=>a+b,0);
+    let left=Number(r.deductAmount||0);
+    targets.forEach((j,i)=>{
+      const part=i===targets.length-1?left:(totalWeight>0?Number(r.deductAmount||0)*weights[i]/totalWeight:Number(r.deductAmount||0)/targets.length);
+      out[j.id]=(out[j.id]||0)+part; left-=part;
+    });
+  });
+  return out;
+}
+window.renderSlip=function(){
+  if(!$('slipPreview'))return;
+  const rows=slipRows(), worker=workerById($('slipWorker').value), deductions=slipKasbonAllocations(rows);
+  const gross=rows.reduce((a,j)=>a+jobTotal(j),0), kb=rows.reduce((a,j)=>a+(deductions[j.id]||0),0);
+  const net=gross-kb, paid=paymentSumForJobs(rows), balance=Math.max(0,net-paid);
+  const payRecords=(db.slipPayments||[]).filter(p=>rows.some(j=>(p.jobIds||[]).includes(j.id)));
+  $('slipPreview').innerHTML=`<div class="slip-paper"><div class="slip-head"><h2>GOLDEN CAR</h2><div>SLIP PEMBAYARAN TUKANG</div></div><div class="slip-meta"><div><p><b>Nama tukang:</b> ${esc(worker?.name||'Semua Tukang')}</p><p><b>Bagian:</b> ${esc(worker?.section||'-')}</p><p><b>Bank:</b> ${esc(worker?.bank||'-')} • <b>Rekening:</b> ${esc(worker?.account||'-')}</p><p><b>Atas nama:</b> ${esc(worker?.accountName||worker?.name||'-')}</p></div><div class="right"><b>Tanggal:</b> ${$('slipPayDate').value||new Date().toLocaleDateString('id-ID')}<br><b>No. bukti:</b> ${esc($('slipRef').value||'-')}</div></div><table class="slip-table"><thead><tr><th>No</th><th>Kendaraan / No Polisi</th><th>Bagian</th><th>Upah</th><th>Kasbon</th><th>Pengajuan bersih</th><th>Sudah Dibayar</th><th>Sisa</th></tr></thead><tbody>${rows.map((j,i)=>{const k=deductions[j.id]||0,n=jobTotal(j)-k,p=Math.min(n,jobPaid(j.id));return `<tr><td>${i+1}</td><td>${esc(j.vehicleName||'-')}<br>${esc(j.plate)}<br><small>Masuk: ${j.entryDate||'-'}</small></td><td>${esc(workerById(j.workerId)?.section||'-')}</td><td>${money(jobTotal(j))}</td><td>${money(k)}</td><td>${money(n)}</td><td>${money(p)}</td><td>${money(Math.max(0,n-jobPaid(j.id)))}</td></tr>`}).join('')||'<tr><td colspan="8">Tidak ada pekerjaan pada filter.</td></tr>'}</tbody></table><table class="slip-totals"><tbody><tr><td>Total upah kotor</td><td>${money(gross)}</td></tr><tr><td>Total kasbon</td><td>${money(kb)}</td></tr><tr class="em"><td>Total pengajuan bersih</td><td>${money(net)}</td></tr><tr><td>Sudah dibayar</td><td>${money(paid)}</td></tr><tr class="em"><td>Sisa belum dibayar</td><td>${money(balance)}</td></tr></tbody></table><p><b>Status:</b> ${balance<=0.01?'LUNAS':paid>0?'DIBAYAR SEBAGIAN':'BELUM DIBAYAR'}</p>${payRecords.map(p=>`<div class="payment-attachment"><p><b>Bukti pembayaran:</b> ${esc(p.reference||'-')} • ${p.date||'-'} • ${money(p.amount)}</p>${p.photo?`<img src="${p.photo}" alt="Bukti pembayaran" style="max-width:260px;max-height:360px;display:block;margin-top:8px">`:`<div class="no-proof-note">Foto bukti belum terlampir pada data pembayaran ini. Unggah ulang foto bukti di sini: <input type="file" accept="image/*,.pdf,application/pdf" onchange="attachPaymentPhoto('${p.id}',this)"></div>`}</div>`).join('')}<div class="signature"><div>Penerima,</div><br><br><br><b>${esc(worker?.name||'')}</b></div></div>`;
+};
+window.saveSlipPayment=async function(){
+  const rows=slipRows(); if(!rows.length)return alert('Tidak ada pekerjaan pada slip yang dipilih.');
+  const deductions=slipKasbonAllocations(rows);
+  const available=rows.reduce((a,j)=>a+Math.max(0,jobTotal(j)-(deductions[j.id]||0)-jobPaid(j.id)),0);
+  if(available<=0)return alert('Pekerjaan yang dipilih sudah lunas.');
+  const entered=Number($('slipPayAmount')?.value||0),amount=entered>0?entered:available;
+  if(amount>available)return alert('Nominal pembayaran melebihi sisa tagihan terpilih ('+money(available)+').');
+  if(amount<=0)return alert('Nominal pembayaran harus lebih dari 0.');
+  const file=$('slipPhoto').files[0];let proofImages=[];
+  if(file){try{proofImages=(await proofToImages(file)).images}catch(e){return alert(e.message)}}
+  const allocations={};let left=amount;
+  for(const j of rows){const bal=Math.max(0,jobTotal(j)-(deductions[j.id]||0)-jobPaid(j.id));const a=Math.min(left,bal);if(a>0){allocations[j.id]=a;left-=a}if(left<=0)break}
+  db.slipPayments.push({id:crypto.randomUUID(),workerId:$('slipWorker').value,jobIds:Object.keys(allocations),allocations,date:$('slipPayDate').value||today(),reference:$('slipRef').value.trim(),amount,photo:proofImages[0]||'',proofImages});
+  rows.forEach(j=>{const net=Math.max(0,jobTotal(j)-(deductions[j.id]||0)),paid=jobPaid(j.id);j.status=paid>=net?'Sudah Dibayar':paid>0?'Dibayar Sebagian':'Belum Dibayar'});
+  save();$('slipPhoto').value='';$('slipPayAmount').value='';alert('Pembayaran bertahap tersimpan.');renderSlip();renderPaymentHistory();
+};
+
 </script>
 </body></html>
