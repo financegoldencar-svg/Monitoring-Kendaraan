@@ -516,7 +516,8 @@ function weeklyData(){
  });
 }
 function vehiclePaymentSummary(vehicleId){
- let jobs=db.jobs.filter(j=>j.vehicleId===vehicleId);
+ const anchor=(db.jobs||[]).find(j=>j.vehicleId===vehicleId)||null;
+ let jobs=anchor?(db.jobs||[]).filter(j=>sameJobVehicle(j,anchor)):(db.jobs||[]).filter(j=>j.vehicleId===vehicleId);
  let paid=0,unpaid=0;
  jobs.forEach(j=>{
    let net=Math.max(0,jobTotal(j)-kasbonTotal(j));
@@ -761,9 +762,12 @@ onAuthStateChanged(auth,async user=>{
 // Perbaikan rekap mingguan: nilai pembayaran ditampilkan per teknisi untuk seluruh riwayat kendaraan.
 function sameJobVehicle(a,b){
  if(!a||!b)return false;
- if(a.vehicleId&&b.vehicleId)return a.vehicleId===b.vehicleId;
+ if(a.vehicleId&&b.vehicleId&&a.vehicleId===b.vehicleId)return true;
+ // Jika ID kendaraan pada data pekerjaan lama dan baru berbeda, cocokkan plat + tanggal masuk.
+ // Tanggal masuk wajib sama agar kendaraan dengan plat sama tetapi riwayat berbeda tidak tergabung.
  const plate=x=>String(x.plate||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
- return !!plate(a)&&plate(a)===plate(b)&&String(a.entryDate||'')===String(b.entryDate||'');
+ const pa=plate(a),pb=plate(b),da=String(a.entryDate||''),dbb=String(b.entryDate||'');
+ return !!pa&&pa===pb&&!!da&&da===dbb;
 }
 function vehiclePaymentSummaryForRecord(vehicle){
  const jobs=(db.jobs||[]).filter(j=>sameJobVehicle(j,vehicle));let paid=0,unpaid=0;
