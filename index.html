@@ -630,6 +630,27 @@ $('marginMonth').value=today().slice(0,7);$('weekAnchor').value=today();addPanel
   else bindWeeklyButtons();
 })();
 </script>
+<script>
+// Jembatan global: fungsi ini dipakai oleh handler Rekap klasik (onclick).
+// Versi sebelumnya berada di dalam module Firebase sehingga tidak terlihat dari window.
+window.sameJobVehicle = function(a,b){
+  if(!a||!b)return false;
+  if(a.vehicleId&&b.vehicleId&&a.vehicleId===b.vehicleId)return true;
+  const plate=x=>String(x.plate||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  const pa=plate(a),pb=plate(b),da=String(a.entryDate||''),dbb=String(b.entryDate||'');
+  return !!pa&&pa===pb&&!!da&&da===dbb;
+};
+window.vehiclePaymentSummaryForRecord = function(vehicle){
+  const jobs=(db.jobs||[]).filter(j=>window.sameJobVehicle(j,vehicle));let paid=0,unpaid=0;
+  jobs.forEach(j=>{const net=Math.max(0,jobTotal(j)-kasbonTotal(j)),raw=Math.min(net,jobPaid(j.id));const actual=(j.status==='Sudah Dibayar'&&raw===0)?net:raw;paid+=actual;if(['Belum Dibayar','Dibayar Sebagian'].includes(j.status))unpaid+=Math.max(0,net-raw)});
+  return {paid,unpaid};
+};
+window.workerVehiclePaymentSummary = function(vehicle,workerId){
+  const jobs=(db.jobs||[]).filter(j=>window.sameJobVehicle(j,vehicle)&&j.workerId===workerId);let paid=0,unpaid=0;
+  jobs.forEach(j=>{const net=Math.max(0,jobTotal(j)-kasbonTotal(j)),raw=Math.min(net,jobPaid(j.id));const actual=(j.status==='Sudah Dibayar'&&raw===0)?net:raw;paid+=actual;if(['Belum Dibayar','Dibayar Sebagian'].includes(j.status))unpaid+=Math.max(0,net-raw)});
+  return {paid,unpaid};
+};
+</script>
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
