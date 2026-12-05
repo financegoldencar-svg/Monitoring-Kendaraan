@@ -593,6 +593,43 @@ window.replaceMonitoringDb=(data)=>{
 };
 $('marginMonth').value=today().slice(0,7);$('weekAnchor').value=today();addPanelRow();addKasbonRow();$('marginWeek').value=today();toggleInsurer();checkDuplicateVehicle();renderAll();setInvoiceItemRows('labor',[]);setInvoiceItemRows('part',[]);setInvoiceItemRows('other',[]);
 </script>
+<script>
+// Pengaman tombol Rekap Mingguan: pastikan fungsi tersedia sebagai handler global
+// dan tampilkan pesan jika terjadi kesalahan, bukan membiarkan tombol diam.
+(function(){
+  const originalRender = window.renderWeekly;
+  const originalPreview = window.previewWeekly;
+  const originalExport = window.exportWeekly;
+  function reportError(label, err){
+    console.error('[Golden Car] '+label, err);
+    alert(label+' gagal: '+(err && err.message ? err.message : String(err)));
+  }
+  if(typeof originalRender === 'function'){
+    window.renderWeekly = function(){ try { return originalRender.apply(this, arguments); } catch(err){ reportError('Tampilkan Rekap', err); } };
+  }
+  if(typeof originalPreview === 'function'){
+    window.previewWeekly = function(){ try { return originalPreview.apply(this, arguments); } catch(err){ reportError('Preview / Cetak PDF', err); } };
+  }
+  if(typeof originalExport === 'function'){
+    window.exportWeekly = function(){ try { return originalExport.apply(this, arguments); } catch(err){ reportError('Download Excel', err); } };
+  }
+  function bindWeeklyButtons(){
+    const buttons = Array.from(document.querySelectorAll('button'));
+    buttons.forEach(btn=>{
+      const action=(btn.getAttribute('onclick')||'').replace(/\s/g,'');
+      if(action==='renderWeekly()' && typeof window.renderWeekly==='function'){
+        btn.onclick=e=>{e.preventDefault();window.renderWeekly();};
+      } else if(action==='previewWeekly()' && typeof window.previewWeekly==='function'){
+        btn.onclick=e=>{e.preventDefault();window.previewWeekly();};
+      } else if(action==='exportWeekly()' && typeof window.exportWeekly==='function'){
+        btn.onclick=e=>{e.preventDefault();window.exportWeekly();};
+      }
+    });
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',bindWeeklyButtons,{once:true});
+  else bindWeeklyButtons();
+})();
+</script>
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
